@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { Query } from "../looker/client.js";
 import {
   assertModelAllowed,
+  encodeFilters,
   IMAGE_MIME,
   isModelAllowed,
   MAX_INLINE_IMAGE_BYTES,
@@ -172,7 +173,7 @@ export function registerExportTools(ctx: Ctx): void {
         `/render_tasks/dashboards/${encodeURIComponent(dash.id)}/${fmt}`,
         {
           dashboard_style: a.style ?? "tiled",
-          dashboard_filters: new URLSearchParams(values).toString(),
+          dashboard_filters: encodeFilters(values),
         },
         {
           width: a.width ?? 1280,

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { assertModelAllowed, clampLimit, isModelAllowed, ok, pick } from "../util.js";
+import { assertModelAllowed, clampLimit, encodeFilters, isModelAllowed, ok, pick } from "../util.js";
 import { executeQuery } from "./query.js";
 import {
   cloneQuery,
@@ -139,7 +139,7 @@ export function resolveDashboardFilters(
 }
 
 export function dashboardUrl(ctx: Ctx, id: string, filters?: Record<string, string>): string {
-  const qs = filters && Object.keys(filters).length ? `?${new URLSearchParams(filters).toString()}` : "";
+  const qs = filters && Object.keys(filters).length ? `?${encodeFilters(filters)}` : "";
   return `${ctx.client.webBase}/dashboards/${id}${qs}`;
 }
 

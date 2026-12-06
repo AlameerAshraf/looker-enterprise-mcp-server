@@ -44,8 +44,13 @@ async function main(): Promise<void> {
   }
 
   const envFile = argValue(args, "--env-file") ?? process.env.LOOKER_ENV_FILE;
-  if (envFile) process.loadEnvFile(envFile);
-  else if (!process.env.LOOKER_BASE_URL && existsSync(".env")) process.loadEnvFile(".env");
+  const canLoadEnv = typeof process.loadEnvFile === "function";
+  if (envFile) {
+    if (!canLoadEnv) throw new Error("--env-file needs Node 20.12 or newer. Set the variables in your MCP client config instead.");
+    process.loadEnvFile(envFile);
+  } else if (canLoadEnv && !process.env.LOOKER_BASE_URL && existsSync(".env")) {
+    process.loadEnvFile(".env");
+  }
 
   const port = argValue(args, "--port");
   const host = argValue(args, "--host");

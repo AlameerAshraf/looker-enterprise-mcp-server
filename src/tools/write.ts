@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { assertModelAllowed, isModelAllowed, ok, pick } from "../util.js";
+import { assertModelAllowed, encodeFilters, isModelAllowed, ok, pick } from "../util.js";
 import { dashboardUrl, elementQuery, getDashboard } from "./content.js";
 import { createQuery } from "./query.js";
 import {
@@ -405,7 +405,7 @@ function planBody(a: {
   if (a.look_id !== undefined) body.look_id = String(a.look_id);
   else if (dashId!.includes("::")) body.lookml_dashboard_id = dashId;
   else body.dashboard_id = dashId;
-  if (a.filters && Object.keys(a.filters).length) body.filters_string = `?${new URLSearchParams(a.filters).toString()}`;
+  if (a.filters && Object.keys(a.filters).length) body.filters_string = `?${encodeFilters(a.filters)}`;
   for (const k of Object.keys(body)) if (body[k] === undefined) delete body[k];
   return body;
 }

@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 400" width="1280" height="400" role="img" aria-label="Looker Enterprise MCP Server: governed Looker analytics for Claude, Cursor and any AI agent">
+  <defs>
+    <radialGradient id="g1" cx="0.12" cy="0.1" r="0.55">
+      <stop offset="0" stop-color="#7C3AED" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#7C3AED" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="g2" cx="0.95" cy="1" r="0.5">
+      <stop offset="0" stop-color="#DB2777" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#DB2777" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="g3" cx="0.7" cy="0" r="0.45">
+      <stop offset="0" stop-color="#4F46E5" stop-opacity="0.4"/>
+      <stop offset="1" stop-color="#4F46E5" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.3" fill="#FFFFFF" fill-opacity="0.07"/>
+    </pattern>
+    <linearGradient id="title" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#A78BFA"/>
+      <stop offset="1" stop-color="#F472B6"/>
+    </linearGradient>
+    <linearGradient id="lm-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4F46E5"/>
+      <stop offset="0.55" stop-color="#7C3AED"/>
+      <stop offset="1" stop-color="#DB2777"/>
+    </linearGradient>
+    <radialGradient id="lm-shine" cx="0.25" cy="0.15" r="0.9">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.35"/>
+      <stop offset="0.6" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="18"/>
+    </filter>
+  </defs>
+
+  <!-- background -->
+  <rect width="1280" height="400" rx="24" fill="#0B0B1A"/>
+  <rect width="1280" height="400" rx="24" fill="url(#dots)"/>
+  <rect width="1280" height="400" rx="24" fill="url(#g1)"/>
+  <rect width="1280" height="400" rx="24" fill="url(#g3)"/>
+  <rect width="1280" height="400" rx="24" fill="url(#g2)"/>
+  <rect x="0.5" y="0.5" width="1279" height="399" rx="24" fill="none" stroke="#FFFFFF" stroke-opacity="0.08"/>
+
+  <!-- logo mark -->
+  <g transform="translate(84 88) scale(0.88)">
+    <rect width="256" height="256" rx="58" fill="#7C3AED" opacity="0.55" filter="url(#glow)"/>
+    <rect width="256" height="256" rx="58" fill="url(#lm-bg)"/>
+    <rect width="256" height="256" rx="58" fill="url(#lm-shine)"/>
+    <g stroke="#FFFFFF" stroke-opacity="0.45" stroke-width="6" stroke-linecap="round" fill="none">
+      <path d="M190 190 L214 166"/>
+      <path d="M190 190 L166 214"/>
+    </g>
+    <circle cx="214" cy="166" r="9" fill="#FFFFFF" fill-opacity="0.75"/>
+    <circle cx="166" cy="214" r="9" fill="#FFFFFF" fill-opacity="0.75"/>
+    <circle cx="108" cy="108" r="62" fill="#FFFFFF" fill-opacity="0.14" stroke="#FFFFFF" stroke-width="14"/>
+    <rect x="78" y="114" width="14" height="28" rx="4" fill="#FFFFFF" fill-opacity="0.9"/>
+    <rect x="101" y="96" width="14" height="46" rx="4" fill="#FFFFFF" fill-opacity="0.95"/>
+    <rect x="124" y="76" width="14" height="66" rx="4" fill="#FFFFFF"/>
+    <path d="M154 154 L186 186" stroke="#FFFFFF" stroke-width="20" stroke-linecap="round"/>
+    <circle cx="194" cy="194" r="20" fill="#FFFFFF"/>
+    <circle cx="194" cy="194" r="8" fill="#7C3AED"/>
+  </g>
+
+  <g font-family="'Inter','Segoe UI',-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif">
+    <!-- title -->
+    <text x="364" y="150" font-size="54" font-weight="800" fill="#FFFFFF" letter-spacing="-1">Looker Enterprise <tspan fill="url(#title)">MCP Server</tspan></text>
+    <!-- tagline -->
+    <text x="366" y="198" font-size="24" fill="#C9CBE6">Governed Looker analytics for Claude, Cursor &amp; any AI agent</text>
+
+    <!-- capability chips -->
+    <g font-size="17" font-weight="600" fill="#E9E7FF" text-anchor="middle">
+      <rect x="364" y="226" width="100" height="38" rx="19" fill="#FFFFFF" fill-opacity="0.07" stroke="#A78BFA" stroke-opacity="0.45"/>
+      <text x="414" y="251">Explore</text>
+      <rect x="476" y="226" width="88" height="38" rx="19" fill="#FFFFFF" fill-opacity="0.07" stroke="#A78BFA" stroke-opacity="0.45"/>
+      <text x="520" y="251">Query</text>
+      <rect x="576" y="226" width="136" height="38" rx="19" fill="#FFFFFF" fill-opacity="0.07" stroke="#A78BFA" stroke-opacity="0.45"/>
+      <text x="644" y="251">Dashboards</text>
+      <rect x="724" y="226" width="177" height="38" rx="19" fill="#FFFFFF" fill-opacity="0.07" stroke="#F472B6" stroke-opacity="0.45"/>
+      <text x="812.5" y="251">CSV · XLSX · PDF</text>
+      <rect x="913" y="226" width="124" height="38" rx="19" fill="#FFFFFF" fill-opacity="0.07" stroke="#F472B6" stroke-opacity="0.45"/>
+      <text x="975" y="251">Schedules</text>
+      <rect x="1049" y="226" width="166" height="38" rx="19" fill="#FFFFFF" fill-opacity="0.07" stroke="#F472B6" stroke-opacity="0.45"/>
+      <text x="1132" y="251">Usage analytics</text>
+    </g>
+
+    <!-- install line -->
+    <rect x="364" y="290" width="640" height="46" rx="12" fill="#000000" fill-opacity="0.45" stroke="#FFFFFF" stroke-opacity="0.1"/>
+    <circle cx="388" cy="313" r="5" fill="#F472B6"/>
+    <text x="404" y="319" font-family="'JetBrains Mono','SF Mono',Menlo,Consolas,monospace" font-size="17" fill="#C9CBE6"><tspan fill="#A78BFA">npx</tspan> -y github:AlameerAshraf/looker-enterprise-mcp-server</text>
+  </g>
+</svg>

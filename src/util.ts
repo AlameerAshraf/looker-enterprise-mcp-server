@@ -119,13 +119,20 @@ export function columnStats(rows: Row[]): Record<string, ColumnStats> {
     if (nonNull === 0) {
       out[col] = { type: "empty", non_null: 0, nulls };
     } else if (nums.length === nonNull) {
-      const sum = nums.reduce((a, b) => a + b, 0);
+      let sum = 0;
+      let min = Infinity;
+      let max = -Infinity;
+      for (const n of nums) {
+        sum += n;
+        if (n < min) min = n;
+        if (n > max) max = n;
+      }
       out[col] = {
         type: "number",
         non_null: nonNull,
         nulls,
-        min: Math.min(...nums),
-        max: Math.max(...nums),
+        min,
+        max,
         sum: Number(sum.toFixed(6)),
         mean: Number((sum / nums.length).toFixed(6)),
       };
@@ -200,6 +207,13 @@ export const IMAGE_MIME: Record<string, string> = { png: "image/png", jpg: "imag
 
 /** Max raw image bytes to inline back to the chat (base64 inflates ~33%). */
 export const MAX_INLINE_IMAGE_BYTES = 3_500_000;
+
+/** Encode filters as a query string using %20 for spaces, which every Looker endpoint decodes. */
+export function encodeFilters(filters: Record<string, string>): string {
+  return Object.entries(filters)
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+    .join("&");
+}
 
 export function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
