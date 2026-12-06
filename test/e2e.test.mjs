@@ -315,6 +315,45 @@ describe("http, write + sql enabled, per-user header credentials", () => {
     assert.ok(!r.res.isError, JSON.stringify(r.data));
     assert.match(fs.readFileSync(r.data.saved_to, "utf8"), /%PDF/);
     const task = mock.log.find((l) => l.path === "/render_tasks/dashboards/5/pdf");
-    assert.equal(task.body.dashboard_filters, "date=last+7+days");
+    assert.equal(task.body.dashboard_filters, "date=last%207%20days");
+  });
+});
+
+describe("config and error messages", () => {
+  test("normalizeBaseUrl reduces any pasted Looker URL to its origin", async () => {
+    const { normalizeBaseUrl } = await import("../dist/config.js");
+    assert.equal(normalizeBaseUrl("acme.cloud.looker.com"), "https://acme.cloud.looker.com");
+    assert.equal(normalizeBaseUrl("https://acme.cloud.looker.com/api/4.0/"), "https://acme.cloud.looker.com");
+    assert.equal(normalizeBaseUrl("https://looker.acme.io:19999/dashboards/12?x=1"), "https://looker.acme.io:19999");
+    assert.throws(() => normalizeBaseUrl("http://"), /Invalid Looker URL/);
+  });
+
+  test("columnStats handles large columns without blowing the stack", async () => {
+    const { columnStats } = await import("../dist/util.js");
+    const rows = Array.from({ length: 300000 }, (_, i) => ({ n: i }));
+    const s = columnStats(rows);
+    assert.equal(s.n.min, 0);
+    assert.equal(s.n.max, 299999);
+  });
+
+  test("--check explains an unreachable Looker instead of 'fetch failed'", async () => {
+    const net = await import("node:net");
+    const port = await new Promise((resolve) => {
+      const srv = net.createServer().listen(0, "127.0.0.1", () => {
+        const p = srv.address().port;
+        srv.close(() => resolve(p));
+      });
+    });
+    const out = await new Promise((resolve) => {
+      const p = spawn(process.execPath, [entry, "--check"], {
+        env: { PATH: process.env.PATH, LOOKER_BASE_URL: `http://127.0.0.1:${port}`, LOOKER_CLIENT_ID: "x", LOOKER_CLIENT_SECRET: "y" },
+      });
+      let err = "";
+      p.stderr.on("data", (d) => (err += d));
+      p.on("close", (code) => resolve({ code, err }));
+    });
+    assert.equal(out.code, 1);
+    assert.match(out.err, new RegExp(`Cannot reach Looker at http://127\\.0\\.0\\.1:${port} \\(ECONNREFUSED\\)`));
+    assert.match(out.err, /connection refused/);
   });
 });

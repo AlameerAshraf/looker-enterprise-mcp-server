@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Looker Enterprise MCP Server logo">
+  <defs>
+    <linearGradient id="lm-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4F46E5"/>
+      <stop offset="0.55" stop-color="#7C3AED"/>
+      <stop offset="1" stop-color="#DB2777"/>
+    </linearGradient>
+    <radialGradient id="lm-shine" cx="0.25" cy="0.15" r="0.9">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.35"/>
+      <stop offset="0.6" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="lm-bar" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.85"/>
+      <stop offset="1" stop-color="#FFFFFF"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="256" height="256" rx="58" fill="url(#lm-bg)"/>
+  <rect width="256" height="256" rx="58" fill="url(#lm-shine)"/>
+
+  <!-- connector traces: the agent link -->
+  <g stroke="#FFFFFF" stroke-opacity="0.45" stroke-width="6" stroke-linecap="round" fill="none">
+    <path d="M190 190 L214 166"/>
+    <path d="M190 190 L166 214"/>
+  </g>
+  <circle cx="214" cy="166" r="9" fill="#FFFFFF" fill-opacity="0.75"/>
+  <circle cx="166" cy="214" r="9" fill="#FFFFFF" fill-opacity="0.75"/>
+
+  <!-- lens -->
+  <circle cx="108" cy="108" r="62" fill="#FFFFFF" fill-opacity="0.14" stroke="#FFFFFF" stroke-width="14"/>
+
+  <!-- chart inside the lens -->
+  <rect x="78" y="114" width="14" height="28" rx="4" fill="url(#lm-bar)"/>
+  <rect x="101" y="96" width="14" height="46" rx="4" fill="url(#lm-bar)"/>
+  <rect x="124" y="76" width="14" height="66" rx="4" fill="url(#lm-bar)"/>
+
+  <!-- handle -->
+  <path d="M154 154 L186 186" stroke="#FFFFFF" stroke-width="20" stroke-linecap="round"/>
+
+  <!-- hub node -->
+  <circle cx="194" cy="194" r="20" fill="#FFFFFF"/>
+  <circle cx="194" cy="194" r="8" fill="#7C3AED"/>
+</svg>

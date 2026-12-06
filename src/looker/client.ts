@@ -52,6 +52,44 @@ function describeError(status: number, body: unknown, fallback: string): string 
   return `Looker API ${status}: ${fallback}`;
 }
 
+const NETWORK_HINTS: Array<[RegExp, string]> = [
+  [/ENOTFOUND|EAI_AGAIN/, "hostname not found. Check LOOKER_BASE_URL (and VPN/DNS for internal hosts)."],
+  [/ECONNREFUSED/, "connection refused. Check the port: some instances serve the API on :19999."],
+  [
+    /CERT|SELF_SIGNED|UNABLE_TO_VERIFY|ERR_TLS/,
+    "TLS certificate not trusted. Point NODE_EXTRA_CA_CERTS at your corporate CA bundle (LOOKER_VERIFY_SSL=false only as a last resort).",
+  ],
+  [/ETIMEDOUT|ECONNRESET|UND_ERR_CONNECT_TIMEOUT|EHOSTUNREACH|ENETUNREACH/, "network unreachable. Check VPN, firewall or proxy settings."],
+];
+
+/** Turn undici's opaque "fetch failed" into an actionable message. */
+export function explainFetchError(err: unknown, url: string, timeoutMs: number): Error {
+  const e = err as Error & { cause?: { code?: string; message?: string } };
+  const origin = (() => {
+    try {
+      return new URL(url).origin;
+    } catch {
+      return url;
+    }
+  })();
+  if (e?.name === "TimeoutError" || e?.name === "AbortError") {
+    return new Error(
+      `Looker at ${origin} did not respond within ${Math.round(timeoutMs / 1000)}s. Raise LOOKER_TIMEOUT_SECONDS for slow queries.`,
+    );
+  }
+  const code = e?.cause?.code ?? e?.cause?.message ?? e?.message ?? String(err);
+  const hint = NETWORK_HINTS.find(([re]) => re.test(code))?.[1] ?? "Check LOOKER_BASE_URL and network access.";
+  return new Error(`Cannot reach Looker at ${origin} (${code}): ${hint}`);
+}
+
+async function fetchWithHints(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  try {
+    return await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+  } catch (err) {
+    throw explainFetchError(err, url, timeoutMs);
+  }
+}
+
 /**
  * Minimal Looker API 4.0 client: API3 key login, token caching/refresh, JSON/text/binary responses.
  * Deliberately dependency-free so it works on any Node >= 20 runtime.
@@ -75,12 +113,15 @@ export class LookerClient {
   }
 
   private async login(): Promise<string> {
-    const res = await fetch(`${this.apiBase}/login`, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
-      body: new URLSearchParams({ client_id: this.creds.clientId, client_secret: this.creds.clientSecret }).toString(),
-      signal: AbortSignal.timeout(this.config.timeoutMs),
-    });
+    const res = await fetchWithHints(
+      `${this.apiBase}/login`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+        body: new URLSearchParams({ client_id: this.creds.clientId, client_secret: this.creds.clientSecret }).toString(),
+      },
+      this.config.timeoutMs,
+    );
     const text = await res.text();
     let body: unknown = text;
     try {
@@ -118,17 +159,20 @@ export class LookerClient {
     const responseType = opts.responseType ?? "json";
 
     const doFetch = async (token: string) =>
-      fetch(url, {
-        method,
-        headers: {
-          Authorization: `token ${token}`,
-          Accept: responseType === "json" ? "application/json" : "*/*",
-          ...(opts.body !== undefined ? { "Content-Type": "application/json" } : {}),
-          "User-Agent": "looker-mcp/0.1",
+      fetchWithHints(
+        url,
+        {
+          method,
+          headers: {
+            Authorization: `token ${token}`,
+            Accept: responseType === "json" ? "application/json" : "*/*",
+            ...(opts.body !== undefined ? { "Content-Type": "application/json" } : {}),
+            "User-Agent": "looker-enterprise-mcp-server",
+          },
+          body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
         },
-        body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-        signal: AbortSignal.timeout(opts.timeoutMs ?? this.config.timeoutMs),
-      });
+        opts.timeoutMs ?? this.config.timeoutMs,
+      );
 
     let res = await doFetch(await this.getToken());
     if (res.status === 401) {

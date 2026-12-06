@@ -43,13 +43,20 @@ function expandHome(p: string): string {
   return p.startsWith("~") ? path.join(os.homedir(), p.slice(1)) : p;
 }
 
+/**
+ * Accept whatever URL users paste (instance root, API URL, a dashboard link...) and reduce it to
+ * the origin. Looker does not run under a sub-path, so the path is never needed.
+ */
 export function normalizeBaseUrl(raw: string): string {
   let url = raw.trim();
   if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
-  url = url.replace(/\/+$/, "");
-  // Users often paste the API URL; strip /api/x.y so we can append it ourselves.
-  url = url.replace(/\/api\/\d+(\.\d+)?$/i, "");
-  return url;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error(`Invalid Looker URL "${raw}". Expected something like https://yourcompany.cloud.looker.com`);
+  }
+  return parsed.origin;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): LookerConfig {
