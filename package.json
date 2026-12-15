@@ -1,6 +1,6 @@
 {
   "name": "looker-enterprise-mcp-server",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "MCP server for Looker: connect Claude, Cursor or any AI agent to your enterprise Looker instance to explore models, run governed queries, summarize dashboards, export CSV/XLSX/PDF, build dashboards and schedule reports.",
   "type": "module",
   "bin": {

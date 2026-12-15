@@ -25,6 +25,11 @@ Required environment:
   LOOKER_CLIENT_ID           API3 client id    (Admin > Users > Edit Keys)
   LOOKER_CLIENT_SECRET       API3 client secret
 
+Looker behind a zero-trust gateway:
+  LOOKER_ACCESS_GATEWAY      none (default) | cloudflare | headers
+  LOOKER_CF_ACCESS_CLIENT_ID / LOOKER_CF_ACCESS_CLIENT_SECRET   Cloudflare Access service token
+  LOOKER_EXTRA_HEADERS       JSON object of headers for other gateways (mode "headers")
+
 See README.md for all options.`;
 
 function argValue(args: string[], flag: string): string | undefined {
@@ -79,7 +84,9 @@ async function main(): Promise<void> {
     console.log(
       `OK: connected to ${cfg.baseUrl} (Looker ${(versions as { looker_release_version?: string }).looker_release_version ?? "?"}) as ${me.display_name} <${me.email ?? "no email"}> (user ${me.id})`,
     );
-    console.log(`write tools: ${cfg.allowWrite ? "on" : "off"}, sql runner: ${cfg.allowSql ? "on" : "off"}, models: ${cfg.allowedModels?.join(",") ?? "all"}`);
+    console.log(
+      `write tools: ${cfg.allowWrite ? "on" : "off"}, sql runner: ${cfg.allowSql ? "on" : "off"}, models: ${cfg.allowedModels?.join(",") ?? "all"}, access gateway: ${cfg.gateway.mode}`,
+    );
     await client.logout();
     return;
   }
