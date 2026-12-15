@@ -30,6 +30,7 @@
 <a href="#-quick-start"><b>Quick start</b></a> ·
 <a href="#-tools"><b>Tools</b></a> ·
 <a href="#-configuration"><b>Configuration</b></a> ·
+<a href="#-looker-behind-cloudflare-access"><b>Zero trust</b></a> ·
 <a href="#-team-deployment-http"><b>Team deployment</b></a> ·
 <a href="#-security-model"><b>Security</b></a>
 
@@ -293,8 +294,44 @@ Built-in prompts: `analyze_question`, `summarize_dashboard`, `usage_review`.
 | `MCP_HTTP_HOST` · `MCP_HTTP_PORT` | `127.0.0.1` · `3000` | HTTP mode bind address |
 | `MCP_HTTP_AUTH_TOKEN` | none | Bearer token required on `/mcp` |
 | `LOOKER_ALLOW_HEADER_CREDENTIALS` | `false` | Accept per-user `X-Looker-Client-Id` / `X-Looker-Client-Secret` headers |
+| `LOOKER_ACCESS_GATEWAY` | `none` | Zero-trust gateway in front of Looker: `none`, `cloudflare` or `headers`. See [Looker behind Cloudflare Access](#-looker-behind-cloudflare-access) |
+| `LOOKER_CF_ACCESS_CLIENT_ID` · `LOOKER_CF_ACCESS_CLIENT_SECRET` | none | Cloudflare Access service token. Required when the gateway is `cloudflare` |
+| `LOOKER_EXTRA_HEADERS` | none | JSON object of headers sent on every call, for other gateways. Required when the gateway is `headers`. `Authorization`, `Content-Type` and `Accept` are rejected because Looker uses them |
 
 Behind a corporate proxy on Node 24 or later, set `NODE_USE_ENV_PROXY=1` together with `HTTPS_PROXY`.
+
+## 🔐 Looker behind Cloudflare Access
+
+If Looker sits behind a zero-trust gateway, the API calls need gateway credentials too. Without them, Cloudflare Access answers every call with a redirect to its login page, and the server reports exactly that instead of blaming your Looker keys.
+
+1. **Create a service token.** In Cloudflare Zero Trust, go to **Access > Service credentials > Service Tokens** and create one. Copy the Client ID and Client Secret; the secret is shown only once.
+2. **Allow it on the Looker app.** Open the Access application that protects Looker and add a policy with action **Service Auth** that includes the token. A normal **Allow** policy won't accept a service token.
+3. **Route the API on a port Cloudflare proxies.** Cloudflare only proxies standard HTTPS ports (443, 2053, 2083, 2087, 2096, 8443). If your Looker API runs on `:19999`, send `https://<looker-host>/api/4.0/*` to the API port, either with a public hostname path in the Cloudflare Tunnel (path `api/4.0/*` → `https://localhost:19999`) or with an Origin Rule that rewrites the destination port.
+4. **Configure this server:**
+
+```bash
+LOOKER_BASE_URL=https://<looker-host>          # no :19999
+LOOKER_ACCESS_GATEWAY=cloudflare
+LOOKER_CF_ACCESS_CLIENT_ID=xxxxxxxx.access
+LOOKER_CF_ACCESS_CLIENT_SECRET=yyyyyyyy
+```
+
+Run `npx -y github:AlameerAshraf/looker-enterprise-mcp-server --check` with those variables set. It should print `access gateway: cloudflare`. The token is sent as `CF-Access-Client-Id` and `CF-Access-Client-Secret` on the login call and every API call; Looker's own `Authorization: token ...` header is unchanged.
+
+**Other gateways.** Set `LOOKER_ACCESS_GATEWAY=headers` and put whatever static headers the gateway needs in `LOOKER_EXTRA_HEADERS`, for example `{"X-Gateway-Token":"..."}`.
+
+**How errors and redirects are handled**
+
+| Situation | What you see |
+|---|---|
+| Redirect to `*.cloudflareaccess.com` or `/cdn-cgi/access/` (no token, or the token isn't in a Service Auth policy) | `Cloudflare Access redirected the request to its login page...` |
+| 401/403 with `cf-access-aud` or `WWW-Authenticate: Cloudflare-Access` (wrong or revoked token) | `Cloudflare Access rejected the request...`. Login is not retried and your Looker keys are not blamed |
+| Any other cross-origin redirect in `cloudflare` or `headers` mode | Not followed, so the gateway secret is never sent to another host |
+| Same-origin redirect | Followed as usual (up to 5 hops) |
+
+With `LOOKER_ACCESS_GATEWAY=none` the server sends no extra headers and follows redirects as before. It still recognises a Cloudflare Access login page and tells you to set `LOOKER_ACCESS_GATEWAY=cloudflare`; this only changes the error message on calls that would fail anyway.
+
+In HTTP mode the gateway credentials come only from the server's environment. Gateway headers sent by MCP clients are never read or forwarded. `--check` and the `whoami` tool show the gateway mode, never the token values.
 
 ## 🏢 Team deployment (HTTP)
 
@@ -337,6 +374,7 @@ The health check is at `GET /healthz`. Put the server behind TLS (a load balance
 | **SQL guard** | `run_sql` accepts one `SELECT`, `WITH`, `SHOW`, `DESCRIBE` or `EXPLAIN` statement. Database grants on the Looker connection are still the real control. |
 | **Risky actions are marked** | `send_now` and `create_schedule` carry `openWorldHint`; `delete_schedule` and `update_content` carry `destructiveHint`, so clients can ask before running them. |
 | **Files stay in one folder** | Export file names are reduced to a safe base name inside `LOOKER_DOWNLOAD_DIR`. |
+| **Gateway credentials** | Zero-trust tokens come only from the server environment, are never logged or echoed in errors, and are never sent across a cross-origin redirect. |
 | **Secrets** | Keep keys in your MCP client config or a `.env` file. `.env` is already in `.gitignore`. |
 
 ## 🧪 Development
@@ -353,7 +391,7 @@ npm test
 npm run inspect
 ```
 
-`npm test` builds the project and runs end-to-end tests: a real MCP client, over both stdio and HTTP, talks to this server, which talks to a mock Looker API in [`test/mock-looker.mjs`](test/mock-looker.mjs). CI runs them on Node 20, 22 and 24 and also builds and smoke-tests the Docker image. `npm run inspect` opens the MCP Inspector.
+`npm test` builds the project and runs end-to-end tests: a real MCP client, over both stdio and HTTP, talks to this server, which talks to a mock Looker API in [`test/mock-looker.mjs`](test/mock-looker.mjs), optionally behind a fake Cloudflare Access gateway. CI runs them on Node 20, 22 and 24 and also builds and smoke-tests the Docker image. `npm run inspect` opens the MCP Inspector.
 
 ```
 src/
@@ -361,7 +399,7 @@ src/
 ├── http.ts            Stateless Streamable HTTP transport, bearer auth, per-user keys
 ├── server.ts          Tool registration, capability gating, instructions, prompts
 ├── config.ts          Environment configuration
-├── looker/client.ts   Looker API 4.0 client: login, token refresh, clear network errors
+├── looker/client.ts   Looker API 4.0 client: login, token refresh, access gateways, clear errors
 └── tools/             metadata · query (+SQL) · content · export · write (+schedules) · admin
 ```
 

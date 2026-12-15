@@ -1,6 +1,18 @@
 import os from "node:os";
 import path from "node:path";
 
+export type AccessGatewayMode = "none" | "cloudflare" | "headers";
+
+/**
+ * Zero-trust gateway in front of Looker (Cloudflare Access, or anything that takes static headers).
+ * Values are secrets: never log them. Only `mode` is safe to display.
+ */
+export interface AccessGatewayConfig {
+  mode: AccessGatewayMode;
+  /** Headers added to /login and every API call. Empty when mode is "none". */
+  headers: Record<string, string>;
+}
+
 export interface LookerConfig {
   /** e.g. https://mycompany.cloud.looker.com or https://looker.internal.corp:19999 */
   baseUrl: string;
@@ -19,6 +31,8 @@ export interface LookerConfig {
   maxExportRows: number;
   maxResponseChars: number;
   downloadDir: string;
+  /** Zero-trust gateway credentials. Always from the server environment, never from MCP clients. */
+  gateway: AccessGatewayConfig;
   /** HTTP transport only */
   http: {
     port: number;
@@ -59,6 +73,69 @@ export function normalizeBaseUrl(raw: string): string {
   return parsed.origin;
 }
 
+const GATEWAY_MODES: AccessGatewayMode[] = ["none", "cloudflare", "headers"];
+
+/** Header names the gateway must not override: Looker's own auth and content negotiation win. */
+const RESERVED_HEADERS = ["authorization", "content-type", "accept", "content-length", "host"];
+
+/** Parse LOOKER_EXTRA_HEADERS. Error messages name headers but never echo values (they are secrets). */
+export function parseExtraHeaders(raw: string): Record<string, string> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    // Don't include the JSON.parse message: V8 quotes the input, which would leak the secret.
+    throw new Error('LOOKER_EXTRA_HEADERS is not valid JSON. Expected an object like {"X-Gateway-Token":"..."}.');
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error('LOOKER_EXTRA_HEADERS must be a JSON object like {"X-Gateway-Token":"..."}.');
+  }
+  const out: Record<string, string> = {};
+  for (const [name, value] of Object.entries(parsed as Record<string, unknown>)) {
+    if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name)) {
+      throw new Error(`LOOKER_EXTRA_HEADERS: "${name}" is not a valid HTTP header name.`);
+    }
+    if (RESERVED_HEADERS.includes(name.toLowerCase())) {
+      throw new Error(
+        `LOOKER_EXTRA_HEADERS cannot set "${name}": the Looker API uses it. If your gateway needs a bearer token, ask for a header-based service token (e.g. Proxy-Authorization).`,
+      );
+    }
+    if (typeof value !== "string" || /[\r\n]/.test(value)) {
+      throw new Error(`LOOKER_EXTRA_HEADERS: the value of "${name}" must be a single-line string.`);
+    }
+    out[name] = value;
+  }
+  if (!Object.keys(out).length) throw new Error("LOOKER_EXTRA_HEADERS is empty. Add at least one header.");
+  return out;
+}
+
+export function loadGatewayConfig(env: NodeJS.ProcessEnv = process.env): AccessGatewayConfig {
+  const mode = (env.LOOKER_ACCESS_GATEWAY ?? "").trim().toLowerCase() || "none";
+  if (!GATEWAY_MODES.includes(mode as AccessGatewayMode)) {
+    throw new Error(`LOOKER_ACCESS_GATEWAY must be one of: ${GATEWAY_MODES.join(", ")} (got "${env.LOOKER_ACCESS_GATEWAY}").`);
+  }
+  const extra = env.LOOKER_EXTRA_HEADERS?.trim();
+  if (extra && mode !== "headers") {
+    throw new Error("LOOKER_EXTRA_HEADERS is set but LOOKER_ACCESS_GATEWAY is not \"headers\". Set LOOKER_ACCESS_GATEWAY=headers to use it.");
+  }
+  if (mode === "cloudflare") {
+    const id = env.LOOKER_CF_ACCESS_CLIENT_ID?.trim();
+    const secret = env.LOOKER_CF_ACCESS_CLIENT_SECRET?.trim();
+    const missing = [!id && "LOOKER_CF_ACCESS_CLIENT_ID", !secret && "LOOKER_CF_ACCESS_CLIENT_SECRET"].filter(Boolean);
+    if (missing.length) {
+      throw new Error(
+        `LOOKER_ACCESS_GATEWAY=cloudflare needs ${missing.join(" and ")} (a Cloudflare Access service token: Zero Trust > Access > Service Auth).`,
+      );
+    }
+    return { mode, headers: { "CF-Access-Client-Id": id!, "CF-Access-Client-Secret": secret! } };
+  }
+  if (mode === "headers") {
+    if (!extra) throw new Error("LOOKER_ACCESS_GATEWAY=headers needs LOOKER_EXTRA_HEADERS (a JSON object of headers).");
+    return { mode, headers: parseExtraHeaders(extra) };
+  }
+  return { mode: "none", headers: {} };
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): LookerConfig {
   const rawBase = env.LOOKER_BASE_URL ?? env.LOOKERSDK_BASE_URL;
   if (!rawBase) {
@@ -88,6 +165,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): LookerConfig {
     maxExportRows: int(env.LOOKER_MAX_EXPORT_ROWS, 100000),
     maxResponseChars: int(env.LOOKER_MAX_RESPONSE_CHARS, 80000),
     downloadDir: expandHome(env.LOOKER_DOWNLOAD_DIR ?? path.join(os.homedir(), "Downloads", "looker-mcp")),
+    gateway: loadGatewayConfig(env),
     http: {
       port: int(env.MCP_HTTP_PORT ?? env.PORT, 3000),
       host: env.MCP_HTTP_HOST ?? "127.0.0.1",

@@ -110,6 +110,7 @@ export function registerMetadataTools(ctx: Ctx): void {
           default_row_limit: cfg.defaultRowLimit,
           max_row_limit: cfg.maxRowLimit,
           download_dir: cfg.downloadDir,
+          access_gateway: cfg.gateway.mode,
         },
       });
     },

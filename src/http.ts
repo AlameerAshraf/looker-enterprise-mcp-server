@@ -56,6 +56,8 @@ function header(req: http.IncomingMessage, name: string): string | undefined {
  * - LOOKER_ALLOW_HEADER_CREDENTIALS=true lets each user send their own Looker API3 keys
  *   (X-Looker-Client-Id / X-Looker-Client-Secret) so Looker permissions apply per user.
  *   The Looker base URL is always fixed by server config.
+ * - Zero-trust gateway credentials (LOOKER_ACCESS_GATEWAY etc.) come only from the server environment via
+ *   cfg.gateway. Client request headers such as CF-Access-Client-Id are never read or forwarded.
  */
 export function startHttpServer(cfg: LookerConfig): http.Server {
   const envCreds: Credentials | undefined =

@@ -90,6 +90,84 @@ async function fetchWithHints(url: string, init: RequestInit, timeoutMs: number)
   }
 }
 
+// ---------------------------------------------------------------------------
+// Zero-trust gateway support (Cloudflare Access and generic header gateways)
+// ---------------------------------------------------------------------------
+
+const CF_ACCESS_HINT =
+  "check LOOKER_CF_ACCESS_CLIENT_ID / LOOKER_CF_ACCESS_CLIENT_SECRET (service token not expired or revoked) and that the token is included in a Service Auth policy on the Looker Access application.";
+const MAX_REDIRECTS = 5;
+
+function safeUrl(raw: string, base?: string): URL | undefined {
+  try {
+    return new URL(raw, base);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Cloudflare Access login pages live on <team>.cloudflareaccess.com or under /cdn-cgi/access/ on the app host. */
+function isCloudflareAccessUrl(u: URL | undefined): boolean {
+  if (!u) return false;
+  return /(^|\.)cloudflareaccess\.com$/i.test(u.hostname) || u.pathname.startsWith("/cdn-cgi/access/");
+}
+
+/**
+ * True when a 401/403 was produced by Cloudflare Access, not by Looker. Looker's own 401s (e.g. an expired API
+ * token, which must trigger a re-login) are JSON, so a JSON body is never treated as a gateway denial.
+ */
+function isCloudflareAccessDenial(res: Response): boolean {
+  if (res.status !== 401 && res.status !== 403) return false;
+  if (/json/i.test(res.headers.get("content-type") ?? "")) return false;
+  return res.headers.has("cf-access-aud") || /^\s*Cloudflare-Access\b/i.test(res.headers.get("www-authenticate") ?? "");
+}
+
+/**
+ * Recognise responses that came from the zero-trust gateway rather than Looker and turn them into a clear
+ * error. Never includes header values or the gateway's HTML body (no secrets, no noise).
+ * Returns undefined when the response looks like it came from Looker.
+ */
+function gatewayError(res: Response, requestUrl: string, path: string, mode: string): LookerApiError | undefined {
+  const fix =
+    mode === "cloudflare"
+      ? CF_ACCESS_HINT
+      : mode === "headers"
+        ? "check the header names and values in LOOKER_EXTRA_HEADERS (for Cloudflare Access, LOOKER_ACCESS_GATEWAY=cloudflare is simpler)."
+        : "set LOOKER_ACCESS_GATEWAY=cloudflare with a service token (see README: Looker behind Cloudflare Access).";
+
+  if (res.status >= 300 && res.status < 400) {
+    const target = safeUrl(res.headers.get("location") ?? "", requestUrl);
+    if (isCloudflareAccessUrl(target) || /^\s*Cloudflare-Access\b/i.test(res.headers.get("www-authenticate") ?? "")) {
+      return new LookerApiError(
+        `Cloudflare Access redirected the request to its login page (${target?.origin ?? "unknown"}) instead of letting it reach Looker: ${fix}`,
+        res.status,
+        path,
+      );
+    }
+    return new LookerApiError(
+      `The Looker API redirected to ${target?.origin ?? "an unknown location"}, a different origin than LOOKER_BASE_URL. Not following it so gateway credentials are not sent elsewhere. If an access gateway sits in front of Looker, check its credentials (LOOKER_ACCESS_GATEWAY=${mode}); otherwise point LOOKER_BASE_URL at the final host.`,
+      res.status,
+      path,
+    );
+  }
+  if (isCloudflareAccessDenial(res)) {
+    return new LookerApiError(
+      `Cloudflare Access rejected the request (HTTP ${res.status}) before it reached Looker: ${fix}`,
+      res.status,
+      path,
+    );
+  }
+  // mode "none" follows redirects itself, so a login page shows up as the final URL.
+  if (res.redirected && isCloudflareAccessUrl(safeUrl(res.url))) {
+    return new LookerApiError(
+      `Cloudflare Access redirected the request to its login page (${safeUrl(res.url)?.origin}) instead of letting it reach Looker: ${fix}`,
+      401,
+      path,
+    );
+  }
+  return undefined;
+}
+
 /**
  * Minimal Looker API 4.0 client: API3 key login, token caching/refresh, JSON/text/binary responses.
  * Deliberately dependency-free so it works on any Node >= 20 runtime.
@@ -112,14 +190,71 @@ export class LookerClient {
     return this.config.webUrl;
   }
 
+  /** Gateway headers first, then Looker's own headers, so Authorization/Content-Type/Accept always win. */
+  private headers(own: Record<string, string>): Headers {
+    const h = new Headers(this.config.gateway.headers);
+    for (const [k, v] of Object.entries(own)) h.set(k, v);
+    return h;
+  }
+
+  /**
+   * fetch with gateway awareness.
+   * - mode "none": exactly the previous behaviour (fetch follows redirects).
+   * - gateway modes: redirects are handled manually. Same-origin hops are followed (up to 5); a cross-origin
+   *   redirect is never followed, so the gateway secret is not sent to another host.
+   * In every mode, a response produced by Cloudflare Access becomes a clear LookerApiError (see README).
+   */
+  private async send(url: string, init: RequestInit, path: string, timeoutMs: number): Promise<Response> {
+    const mode = this.config.gateway.mode;
+    if (mode === "none") {
+      const res = await fetchWithHints(url, init, timeoutMs);
+      const err = gatewayError(res, url, path, mode);
+      if (err) {
+        await res.body?.cancel();
+        throw err;
+      }
+      return res;
+    }
+
+    let current = url;
+    let req: RequestInit = { ...init, redirect: "manual" };
+    for (let hop = 0; ; hop++) {
+      const res = await fetchWithHints(current, req, timeoutMs);
+      if (res.status < 300 || res.status >= 400 || res.status === 304) {
+        const err = gatewayError(res, current, path, mode);
+        if (err) {
+          await res.body?.cancel();
+          throw err;
+        }
+        return res;
+      }
+      const target = safeUrl(res.headers.get("location") ?? "", current);
+      const sameOrigin = target && target.origin === new URL(current).origin && !isCloudflareAccessUrl(target);
+      if (!sameOrigin || hop >= MAX_REDIRECTS) {
+        await res.body?.cancel();
+        if (sameOrigin) throw new LookerApiError(`Too many redirects calling the Looker API`, res.status, path);
+        throw gatewayError(res, current, path, mode)!;
+      }
+      await res.body?.cancel();
+      // Follow the fetch spec: 303 (and 301/302 after POST) switch to GET without a body.
+      if (res.status === 303 || ((res.status === 301 || res.status === 302) && (req.method ?? "GET").toUpperCase() === "POST")) {
+        const headers = new Headers(req.headers);
+        headers.delete("content-type");
+        req = { ...req, method: "GET", body: undefined, headers };
+      }
+      current = target.href;
+    }
+  }
+
   private async login(): Promise<string> {
-    const res = await fetchWithHints(
+    const res = await this.send(
       `${this.apiBase}/login`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+        headers: this.headers({ "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" }),
         body: new URLSearchParams({ client_id: this.creds.clientId, client_secret: this.creds.clientSecret }).toString(),
       },
+      "/login",
       this.config.timeoutMs,
     );
     const text = await res.text();
@@ -137,7 +272,15 @@ export class LookerClient {
         body,
       );
     }
-    const { access_token, expires_in } = body as { access_token: string; expires_in: number };
+    const { access_token, expires_in } = (body ?? {}) as { access_token?: string; expires_in?: number };
+    if (typeof access_token !== "string" || !access_token) {
+      // e.g. an SSO/gateway page served with 200. Never echo the body: it is HTML at best.
+      throw new LookerApiError(
+        `Looker login returned no access token (got ${res.headers.get("content-type") ?? "an unknown content type"}). Something between this server and Looker (proxy, SSO or access gateway) is answering instead of the Looker API; check LOOKER_BASE_URL${this.config.gateway.mode === "none" ? " and whether Looker sits behind an access gateway (LOOKER_ACCESS_GATEWAY)" : " and the gateway credentials"}.`,
+        res.status,
+        "/login",
+      );
+    }
     this.token = access_token;
     // refresh a minute early
     this.tokenExpiresAt = Date.now() + Math.max(30, (expires_in ?? 3600) - 60) * 1000;
@@ -159,18 +302,19 @@ export class LookerClient {
     const responseType = opts.responseType ?? "json";
 
     const doFetch = async (token: string) =>
-      fetchWithHints(
+      this.send(
         url,
         {
           method,
-          headers: {
+          headers: this.headers({
             Authorization: `token ${token}`,
             Accept: responseType === "json" ? "application/json" : "*/*",
             ...(opts.body !== undefined ? { "Content-Type": "application/json" } : {}),
             "User-Agent": "looker-enterprise-mcp-server",
-          },
+          }),
           body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
         },
+        path,
         opts.timeoutMs ?? this.config.timeoutMs,
       );
 

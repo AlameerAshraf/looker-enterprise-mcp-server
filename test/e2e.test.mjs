@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { startMockLooker } from "./mock-looker.mjs";
+import { cloudflareCheck, startFakeGateway, startMockLooker } from "./mock-looker.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const entry = path.join(root, "dist", "index.js");
@@ -355,5 +355,256 @@ describe("config and error messages", () => {
     assert.equal(out.code, 1);
     assert.match(out.err, new RegExp(`Cannot reach Looker at http://127\\.0\\.0\\.1:${port} \\(ECONNREFUSED\\)`));
     assert.match(out.err, /connection refused/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Zero-trust gateway (LOOKER_ACCESS_GATEWAY)
+// ---------------------------------------------------------------------------
+
+const CF_ID = "cf-id.access";
+const CF_SECRET = "cf-super-secret-value";
+
+function runCheck(env) {
+  return new Promise((resolve) => {
+    const p = spawn(process.execPath, [entry, "--check"], { env: { PATH: process.env.PATH, ...env } });
+    let out = "";
+    let err = "";
+    p.stdout.on("data", (d) => (out += d));
+    p.stderr.on("data", (d) => (err += d));
+    p.on("close", (code) => resolve({ code, out, err }));
+  });
+}
+
+describe("access gateway: Cloudflare Access", () => {
+  let mock;
+  let gw;
+  const looker = { LOOKER_CLIENT_ID: "id", LOOKER_CLIENT_SECRET: "secret" };
+  const cf = (id, secret) => ({ LOOKER_ACCESS_GATEWAY: "cloudflare", LOOKER_CF_ACCESS_CLIENT_ID: id, LOOKER_CF_ACCESS_CLIENT_SECRET: secret });
+
+  before(async () => {
+    mock = await startMockLooker();
+    gw = await startFakeGateway(mock.url, cloudflareCheck(CF_ID, CF_SECRET));
+  });
+  after(async () => {
+    await gw?.close();
+    await mock?.close();
+  });
+
+  test("mode none behind Access: explains the login redirect instead of a confusing error", async () => {
+    const r = await runCheck({ LOOKER_BASE_URL: gw.url, ...looker });
+    assert.equal(r.code, 1);
+    assert.match(r.err, /Cloudflare Access redirected the request to its login page/);
+    assert.match(r.err, /LOOKER_ACCESS_GATEWAY=cloudflare/);
+    assert.doesNotMatch(r.err, /LOOKER_CLIENT_SECRET/);
+  });
+
+  test("cloudflare + token not accepted: clear redirect error, login page never fetched", async () => {
+    const before = gw.teamLog.length;
+    const r = await runCheck({ LOOKER_BASE_URL: gw.url, ...looker, ...cf("other-id", CF_SECRET) });
+    assert.equal(r.code, 1);
+    assert.match(r.err, /Cloudflare Access redirected the request to its login page/);
+    assert.match(r.err, /Service Auth policy/);
+    assert.equal(gw.teamLog.length, before, "cross-origin redirect must not be followed (secret would leak)");
+    assert.ok(!r.err.includes(CF_SECRET));
+  });
+
+  test("cloudflare + wrong secret: 'rejected' error, no login retry, never blames the Looker keys", async () => {
+    const before = gw.log.length;
+    const r = await runCheck({ LOOKER_BASE_URL: gw.url, ...looker, ...cf(CF_ID, "wrong-secret-value") });
+    assert.equal(r.code, 1);
+    assert.match(r.err, /Cloudflare Access rejected the request \(HTTP 401\)/);
+    assert.match(r.err, /Service Auth policy/);
+    assert.doesNotMatch(r.err, /LOOKER_CLIENT_SECRET|LOOKER_CLIENT_ID|login failed/);
+    assert.ok(!r.err.includes("wrong-secret-value"));
+    assert.equal(gw.log.length - before, 1, "exactly one request: no retry");
+  });
+
+  test("cloudflare + valid token: --check passes and shows the mode, not the values", async () => {
+    const r = await runCheck({ LOOKER_BASE_URL: gw.url, ...looker, ...cf(CF_ID, CF_SECRET) });
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /OK: connected/);
+    assert.match(r.out, /access gateway: cloudflare/);
+    assert.ok(!r.out.includes(CF_SECRET) && !r.out.includes(CF_ID));
+    const login = gw.log.filter((l) => l.url === "/api/4.0/login").at(-1);
+    assert.equal(login.headers["cf-access-client-id"], CF_ID);
+    assert.equal(login.headers["cf-access-client-secret"], CF_SECRET);
+    const user = gw.log.filter((l) => l.url === "/api/4.0/user").at(-1);
+    assert.equal(user.headers["cf-access-client-secret"], CF_SECRET);
+    assert.match(user.headers.authorization, /^token tok-/, "Looker's Authorization header is untouched");
+    // The mock expires the first Looker token with a JSON 401: that must still trigger a normal re-login.
+    assert.equal(mock.log.filter((l) => l.path === "/login").length, 2);
+  });
+
+  test("whoami over stdio reports access_gateway without secrets", async () => {
+    const client = new Client({ name: "test-cf", version: "1" });
+    await client.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [entry],
+        env: { PATH: process.env.PATH, LOOKER_BASE_URL: gw.url, ...looker, ...cf(CF_ID, CF_SECRET) },
+        stderr: "ignore",
+      }),
+    );
+    try {
+      const { res, data } = await call(client, "whoami");
+      assert.ok(!res.isError, JSON.stringify(data));
+      assert.equal(data.server_capabilities.access_gateway, "cloudflare");
+      assert.ok(!JSON.stringify(data).includes(CF_SECRET));
+    } finally {
+      await client.close();
+    }
+  });
+
+  test("same-origin redirects are still followed in gateway mode", async () => {
+    const { loadConfig } = await import("../dist/config.js");
+    const { LookerClient } = await import("../dist/looker/client.js");
+    const cfg = loadConfig({ LOOKER_BASE_URL: gw.url, ...looker, ...cf(CF_ID, CF_SECRET) });
+    const c = new LookerClient(cfg, { clientId: "id", clientSecret: "secret" });
+    const me = await c.get("/moved/user");
+    assert.equal(me.email, "bot@example.com");
+    const hops = gw.log.filter((l) => l.url === "/api/4.0/user" || l.url === "/api/4.0/moved/user").slice(-2);
+    assert.ok(hops.every((h) => h.headers["cf-access-client-secret"] === CF_SECRET));
+  });
+
+  test("HTTP mode never forwards gateway headers sent by MCP clients", async () => {
+    const port = 40000 + Math.floor(Math.random() * 1000);
+    const base = `http://127.0.0.1:${port}`;
+    const proc = spawn(process.execPath, [entry, "--http", "--port", String(port)], {
+      env: { PATH: process.env.PATH, LOOKER_BASE_URL: gw.url, ...looker },
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    try {
+      for (let i = 0; i < 50; i++) {
+        try {
+          if ((await fetch(`${base}/healthz`)).ok) break;
+        } catch {
+          /* not up yet */
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      const client = new Client({ name: "test-http-cf", version: "1" });
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL(`${base}/mcp`), {
+          requestInit: { headers: { "CF-Access-Client-Id": CF_ID, "CF-Access-Client-Secret": CF_SECRET } },
+        }),
+      );
+      const before = gw.log.length;
+      const { res, data } = await call(client, "whoami");
+      await client.close();
+      assert.equal(res.isError, true);
+      assert.match(data, /Cloudflare Access redirected/);
+      assert.ok(gw.log.slice(before).every((l) => !l.headers["cf-access-client-id"]));
+    } finally {
+      proc.kill();
+    }
+  });
+});
+
+describe("access gateway: generic headers", () => {
+  let mock;
+  let gw;
+
+  before(async () => {
+    mock = await startMockLooker();
+    gw = await startFakeGateway(mock.url, (req) => (req.headers["x-gateway-token"] === "hdr-secret" ? "ok" : "reject"));
+  });
+  after(async () => {
+    await gw?.close();
+    await mock?.close();
+  });
+
+  test("headers mode sends LOOKER_EXTRA_HEADERS on every call", async () => {
+    const r = await runCheck({
+      LOOKER_BASE_URL: gw.url,
+      LOOKER_CLIENT_ID: "id",
+      LOOKER_CLIENT_SECRET: "secret",
+      LOOKER_ACCESS_GATEWAY: "headers",
+      LOOKER_EXTRA_HEADERS: JSON.stringify({ "X-Gateway-Token": "hdr-secret" }),
+    });
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /access gateway: headers/);
+    assert.ok(!r.out.includes("hdr-secret"));
+    assert.ok(gw.log.length >= 2 && gw.log.every((l) => l.verdict === "ok"));
+  });
+
+  test("headers mode with a wrong header value: gateway error, no secret echoed", async () => {
+    const r = await runCheck({
+      LOOKER_BASE_URL: gw.url,
+      LOOKER_CLIENT_ID: "id",
+      LOOKER_CLIENT_SECRET: "secret",
+      LOOKER_ACCESS_GATEWAY: "headers",
+      LOOKER_EXTRA_HEADERS: JSON.stringify({ "X-Gateway-Token": "nope-value" }),
+    });
+    assert.equal(r.code, 1);
+    assert.match(r.err, /rejected the request/);
+    assert.match(r.err, /LOOKER_EXTRA_HEADERS/);
+    assert.ok(!r.err.includes("nope-value"));
+  });
+});
+
+describe("access gateway: config validation", () => {
+  const base = { LOOKER_BASE_URL: "https://looker.example.com" };
+  let loadConfig;
+  before(async () => {
+    ({ loadConfig } = await import("../dist/config.js"));
+  });
+
+  test("default is none with no headers", () => {
+    assert.deepEqual(loadConfig(base).gateway, { mode: "none", headers: {} });
+  });
+
+  test("cloudflare needs both halves of the service token", () => {
+    assert.throws(
+      () => loadConfig({ ...base, LOOKER_ACCESS_GATEWAY: "cloudflare", LOOKER_CF_ACCESS_CLIENT_ID: "x" }),
+      /needs LOOKER_CF_ACCESS_CLIENT_SECRET/,
+    );
+    assert.throws(
+      () => loadConfig({ ...base, LOOKER_ACCESS_GATEWAY: "cloudflare", LOOKER_CF_ACCESS_CLIENT_SECRET: "y" }),
+      /needs LOOKER_CF_ACCESS_CLIENT_ID/,
+    );
+    assert.throws(() => loadConfig({ ...base, LOOKER_ACCESS_GATEWAY: "cloudflare" }), /LOOKER_CF_ACCESS_CLIENT_ID and LOOKER_CF_ACCESS_CLIENT_SECRET/);
+  });
+
+  test("missing token fails fast at startup", async () => {
+    const r = await runCheck({ ...base, LOOKER_CLIENT_ID: "a", LOOKER_CLIENT_SECRET: "b", LOOKER_ACCESS_GATEWAY: "cloudflare", LOOKER_CF_ACCESS_CLIENT_ID: "x" });
+    assert.equal(r.code, 1);
+    assert.match(r.err, /needs LOOKER_CF_ACCESS_CLIENT_SECRET/);
+  });
+
+  test("unknown mode is rejected", () => {
+    assert.throws(() => loadConfig({ ...base, LOOKER_ACCESS_GATEWAY: "zscaler" }), /must be one of: none, cloudflare, headers/);
+  });
+
+  test("bad JSON is rejected without echoing the value", () => {
+    let msg = "";
+    try {
+      loadConfig({ ...base, LOOKER_ACCESS_GATEWAY: "headers", LOOKER_EXTRA_HEADERS: '{"X-Token": topsecret' });
+    } catch (e) {
+      msg = e.message;
+    }
+    assert.match(msg, /not valid JSON/);
+    assert.ok(!msg.includes("topsecret"));
+    assert.throws(() => loadConfig({ ...base, LOOKER_ACCESS_GATEWAY: "headers", LOOKER_EXTRA_HEADERS: '["a"]' }), /must be a JSON object/);
+    assert.throws(() => loadConfig({ ...base, LOOKER_ACCESS_GATEWAY: "headers", LOOKER_EXTRA_HEADERS: '{"X-A": 1}' }), /single-line string/);
+  });
+
+  test("Authorization (any case) and other Looker headers cannot be overridden", () => {
+    for (const name of ["Authorization", "authorization", "Content-Type", "Accept"]) {
+      assert.throws(
+        () => loadConfig({ ...base, LOOKER_ACCESS_GATEWAY: "headers", LOOKER_EXTRA_HEADERS: JSON.stringify({ [name]: "Bearer x" }) }),
+        /cannot set/,
+      );
+    }
+  });
+
+  test("headers mode needs LOOKER_EXTRA_HEADERS, and extra headers need headers mode", () => {
+    assert.throws(() => loadConfig({ ...base, LOOKER_ACCESS_GATEWAY: "headers" }), /needs LOOKER_EXTRA_HEADERS/);
+    assert.throws(() => loadConfig({ ...base, LOOKER_EXTRA_HEADERS: '{"X-A":"b"}' }), /not "headers"/);
+  });
+
+  test("valid headers mode parses", () => {
+    const g = loadConfig({ ...base, LOOKER_ACCESS_GATEWAY: "Headers", LOOKER_EXTRA_HEADERS: '{"X-Gateway-Token":"v"}' }).gateway;
+    assert.deepEqual(g, { mode: "headers", headers: { "X-Gateway-Token": "v" } });
   });
 });

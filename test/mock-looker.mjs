@@ -196,3 +196,78 @@ export function startMockLooker() {
     });
   });
 }
+
+/**
+ * Fake zero-trust gateway (Cloudflare Access style) in front of a target URL.
+ * `check(req)` decides per request: "ok" (proxy to target), "redirect" (302 to the login page on a separate
+ * "team domain" origin, like <team>.cloudflareaccess.com) or "reject" (401 + cf-access-aud, like a bad token).
+ * Paths under /api/4.0/moved/* answer with a same-origin 307 to /api/4.0/*.
+ */
+export async function startFakeGateway(target, check) {
+  const log = [];
+  const teamLog = [];
+
+  const team = http.createServer((req, res) => {
+    teamLog.push({ method: req.method, url: req.url, headers: { ...req.headers } });
+    res.writeHead(200, { "Content-Type": "text/html" });
+    res.end("<html><body>Sign in to Cloudflare Access</body></html>");
+  });
+  await new Promise((r) => team.listen(0, "127.0.0.1", r));
+  // A different origin than the gateway (different port), standing in for <team>.cloudflareaccess.com.
+  const teamUrl = `http://127.0.0.1:${team.address().port}`;
+
+  const gateway = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const raw = Buffer.concat(chunks);
+    const verdict = check(req);
+    log.push({ method: req.method, url: req.url, headers: { ...req.headers }, verdict });
+
+    if (verdict === "redirect") {
+      const self = `http://${req.headers.host}`;
+      res.writeHead(302, {
+        Location: `${teamUrl}/cdn-cgi/access/login/${req.headers.host}?kid=abc&redirect_url=${encodeURIComponent(req.url)}`,
+        "WWW-Authenticate": `Cloudflare-Access resource_metadata="${self}/.well-known/cloudflare-access"`,
+      });
+      return res.end();
+    }
+    if (verdict === "reject") {
+      res.writeHead(401, { "Content-Type": "text/html", "cf-access-aud": "aud123", "cf-access-domain": req.headers.host });
+      return res.end("<html><body>Forbidden. You don't have permission to view this.</body></html>");
+    }
+    const moved = req.url.match(/^\/api\/4\.0\/moved(\/.*)$/);
+    if (moved) {
+      res.writeHead(307, { Location: `/api/4.0${moved[1]}` });
+      return res.end();
+    }
+    const headers = { ...req.headers };
+    for (const h of ["host", "connection", "content-length", "keep-alive", "transfer-encoding"]) delete headers[h];
+    const upstream = await fetch(`${target}${req.url}`, {
+      method: req.method,
+      headers,
+      body: raw.length ? raw : undefined,
+      redirect: "manual",
+    });
+    const out = Buffer.from(await upstream.arrayBuffer());
+    res.writeHead(upstream.status, { "Content-Type": upstream.headers.get("content-type") ?? "application/octet-stream" });
+    res.end(out);
+  });
+  await new Promise((r) => gateway.listen(0, "127.0.0.1", r));
+
+  return {
+    url: `http://127.0.0.1:${gateway.address().port}`,
+    teamUrl,
+    log,
+    teamLog,
+    close: () => Promise.all([new Promise((r) => gateway.close(r)), new Promise((r) => team.close(r))]),
+  };
+}
+
+/** Cloudflare Access service-token check: missing/unknown id -> login redirect, known id + wrong secret -> 401. */
+export function cloudflareCheck(id, secret) {
+  return (req) => {
+    const gotId = req.headers["cf-access-client-id"];
+    if (gotId !== id) return "redirect";
+    return req.headers["cf-access-client-secret"] === secret ? "ok" : "reject";
+  };
+}
